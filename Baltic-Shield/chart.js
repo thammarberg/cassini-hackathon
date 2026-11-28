@@ -1,0 +1,82 @@
+export function createChart(geography, theme, reduceMotion) {
+  const map = L.map("map", {
+    zoomControl: false,
+    scrollWheelZoom: true,
+    touchZoom: true,
+    worldCopyJump: true,
+    minZoom: 2,
+    maxZoom: 19,
+    zoomSnap: 0.25,
+    zoomAnimation: !reduceMotion,
+    fadeAnimation: !reduceMotion,
+  });
+
+  for (const [name, zIndex] of Object.entries({
+    geography: 195, labels: 255, heat: 320, tracks: 398, bearings: 402, observations: 420,
+  })) {
+    map.createPane(name).style.zIndex = zIndex;
+  }
+  map.attributionControl.setPrefix(false);
+  L.control.scale({ imperial: false, maxWidth: 80 }).addTo(map);
+
+  const osmCredit = '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors';
+  const natureCredit = '<a href="https://www.naturalearthdata.com/" target="_blank" rel="noreferrer">Natural Earth</a>';
+  const maritimeCredit = '© <a href="https://www.openseamap.org/" target="_blank" rel="noreferrer">OpenSeaMap</a>';
+  const street = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    attribution: osmCredit, className: "street-tiles", maxNativeZoom: 19,
+  });
+  const seamarks = L.tileLayer("https://tiles.openseamap.org/seamark/{z}/{x}/{y}.png", {
+    attribution: maritimeCredit, minZoom: 6, maxNativeZoom: 18, updateWhenIdle: true,
+  });
+
+  const simple = L.layerGroup([], { attribution: natureCredit });
+  const landStyle = { color: "#48554d", weight: 0.8, fillColor: theme("land"), fillOpacity: 1 };
+  for (const [shape, style] of [
+    [geography.world, landStyle],
+    [geography.baltic, landStyle],
+    [geography.lakes, { color: "#41524c", fillColor: theme("water"), fillOpacity: 1, weight: 0.5 }],
+    [geography.borders, { color: "#687467", opacity: 0.75, dashArray: "3 4", weight: 1 }],
+  ]) {
+    L.geoJSON(shape, { pane: "geography", interactive: false, style }).addTo(simple);
+  }
+
+  function mapLabel(name, lat, lng, type) {
+    const text = document.createElement("span");
+    text.textContent = name;
+    return L.marker([lat, lng], {
+      pane: "labels", interactive: false, keyboard: false,
+      icon: L.divIcon({ html: text, className: "place-label place-label--" + type, iconSize: null, iconAnchor: [1, 0] }),
+    });
+  }
+
+  const regionalLabels = L.layerGroup([
+    mapLabel("Helsinki", 60.169, 24.942, "city"),
+    mapLabel("Tallinn", 59.437, 24.745, "city"),
+    mapLabel("Hanko", 59.824, 22.969, "city"),
+    mapLabel("Kotka", 60.466, 26.946, "city"),
+    mapLabel("Porvoo", 60.393, 25.664, "city"),
+    mapLabel("Paldiski", 59.351, 24.056, "city"),
+    mapLabel("Narva", 59.379, 28.190, "city"),
+    mapLabel("Finland", 60.59, 24.45, "country"),
+    mapLabel("Estonia", 59.22, 25.66, "country"),
+    mapLabel("Gulf of Finland", 59.69, 24.63, "water"),
+  ]);
+  const basemaps = { street, simple, maritime: L.layerGroup([street, seamarks]) };
+  const basemapButtons = document.querySelectorAll("[data-base]");
+  let activeBasemap;
+
+  function setBasemap(key) {
+    const next = basemaps[key];
+    if (activeBasemap === next) return;
+    activeBasemap?.remove();
+    activeBasemap = next.addTo(map);
+    for (const button of basemapButtons) button.setAttribute("aria-pressed", button.dataset.base === key);
+  }
+
+  for (const button of basemapButtons) button.addEventListener("click", () => setBasemap(button.dataset.base));
+  map.on("zoomend", () => {
+    if (map.getZoom() >= 6) simple.addLayer(regionalLabels);
+    else simple.removeLayer(regionalLabels);
+  });
+  return { map, setBasemap };
+}

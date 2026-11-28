@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <defs>
+    <radialGradient id="heat">
+      <stop stop-color="#ffc879" stop-opacity=".94"/>
+      <stop offset=".16" stop-color="#ff8d46" stop-opacity=".86"/>
+      <stop offset=".38" stop-color="#ed592e" stop-opacity=".64"/>
+      <stop offset=".69" stop-color="#e57328" stop-opacity=".36"/>
+      <stop offset="1" stop-color="#e09e3c" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <circle cx="50" cy="50" r="50" fill="url(#heat)"/>
+</svg>
