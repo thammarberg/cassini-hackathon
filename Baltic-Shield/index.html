@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#111713">
-  <meta name="description" content="Replay simulated vessel movements and inspect positioning integrity in the Gulf of Finland.">
+  <meta name="theme-color" content="#1d1f22">
+  <meta name="description" content="Explore simulated GNSS interference in the Baltic Sea and North Sea.">
   <title>Baltic Shield · Maritime Map</title>
   <link rel="icon" href="assets/crest.svg" type="image/svg+xml">
   <link rel="stylesheet" href="vendor/leaflet.css">
-  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="styles.css?v=spoofing-heat">
   <script src="vendor/leaflet.js" defer></script>
-  <script src="app.js" type="module"></script>
+  <script src="app.js?v=keep-sar-popup" type="module"></script>
 </head>
 <body>
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -20,8 +20,17 @@
     <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
     <symbol id="i-play" viewBox="0 0 24 24"><path d="m9 5 11 7-11 7Z" fill="currentColor" stroke="none"/></symbol>
     <symbol id="i-pause" viewBox="0 0 24 24"><path d="M9 5v14m6-14v14" stroke-width="3"/></symbol>
+    <symbol id="i-buoy" viewBox="0 0 24 24">
+      <path d="M10 7h4l2.1 5H18l1.8 4H4.2L6 12h1.9L10 7Z" fill="currentColor"/>
+      <circle cx="12" cy="3.5" r="1.6" fill="currentColor"/>
+      <path d="M12 4.5v3M2.4 20c1.6 0 1.6-1.6 3.2-1.6s1.6 1.6 3.2 1.6 1.6-1.6 3.2-1.6 1.6 1.6 3.2 1.6 1.6-1.6 3.2-1.6 1.6 1.6 3.2 1.6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="i-cell-tower" viewBox="0 0 24 24">
+      <circle cx="12" cy="5.5" r="1.7" fill="currentColor"/>
+      <path d="M8.2 2.8a4.1 4.1 0 0 0 0 5.4m7.6-5.4a4.1 4.1 0 0 1 0 5.4M5 1.7a6.7 6.7 0 0 0 0 7.6m14-7.6a6.7 6.7 0 0 1 0 7.6M7.5 21.5l4.5-14 4.5 14m-10.5 0h12m-8.5-6h5m-6 3.5 5.8-3.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
     <symbol id="i-ship" viewBox="0 0 24 24">
-      <path d="M1.3 14.3h4l1.2-2.1h2.2l.7-2.1h2.2V7.2h1.4v2.9h2l.8 2.1h3l.9 1.4 3-1.3-1.9 4.9-2 1.2H4.2l-2.9-4.1Z" fill="currentColor" stroke="#1b261d" stroke-width=".85" stroke-linejoin="round"/>
+      <path d="M1.3 14.3h4l1.2-2.1h2.2l.7-2.1h2.2V7.2h1.4v2.9h2l.8 2.1h3l.9 1.4 3-1.3-1.9 4.9-2 1.2H4.2l-2.9-4.1Z" fill="currentColor" stroke="#192a3e" stroke-width=".85" stroke-linejoin="round"/>
       <path d="M3.5 15.7h16.4M10.2 12.4h3.9m-2.9-1.1h2.1" fill="none" stroke="#fff" stroke-width=".75" stroke-linecap="round" opacity=".82"/>
       <path d="M12.3 7.3V5.9m-1.2.7h2.5" fill="none" stroke="currentColor" stroke-width=".85" stroke-linecap="round"/>
     </symbol>
@@ -30,7 +39,7 @@
   <main class="map-app" aria-label="Baltic Shield maritime map">
     <section class="chart" aria-label="Maritime chart">
       <div id="map" aria-label="Interactive maritime map"></div>
-      <h1 class="sr-only">Gulf of Finland</h1>
+      <h1 id="map-heading" class="sr-only">Gulf of Finland</h1>
       <div class="map-toolbar">
         <div class="basemaps" role="group" aria-label="Basemap">
           <button type="button" data-base="street" aria-pressed="true">OpenStreetMap</button>
@@ -43,16 +52,18 @@
             Layers
           </button>
           <div class="layer-menu" id="layers-menu" hidden>
-            <label class="source-control"><input type="checkbox" data-layer="source" checked> Demo source</label>
-            <label><input type="checkbox" data-layer="origin"> Source origin marker</label>
+            <label><input type="checkbox" data-layer="heat" checked> Jamming heatmap</label>
+            <label><input type="checkbox" data-layer="spoofHeat" checked> Spoofing heatmap</label>
+            <label><input type="checkbox" data-layer="sensors" checked> Buoys and coast stations</label>
+            <label id="receiver-coverage-control" hidden><input type="checkbox" data-layer="coverage"> Receiver coverage</label>
             <label><input type="checkbox" data-layer="ships" checked> Ship markers</label>
-            <label><input type="checkbox" data-layer="ais" checked> Full AIS track</label>
-            <label><input type="checkbox" data-layer="simulated"> Simulated route</label>
+            <label><input type="checkbox" data-layer="ais" checked> Selected AIS track</label>
             <label><input type="checkbox" data-layer="osnma" checked> OSNMA colors</label>
-            <label><input type="checkbox" data-layer="sar" checked> SAR observations</label>
-            <label><input type="checkbox" data-layer="heat" checked> Spoofing/jamming heatmap</label>
-            <label><input type="checkbox" data-layer="bearings" checked> CRPA cones (±3°)</label>
-            <label><input type="checkbox" data-layer="flags" checked> Spoofing flags</label>
+            <label><input type="checkbox" data-layer="sar" checked> Satellite observation</label>
+            <label><input type="checkbox" data-layer="estimate" checked> Estimated source area</label>
+            <label><input type="checkbox" data-layer="bearings" checked> CRPA bearings</label>
+            <label><input type="checkbox" data-layer="flags" checked> GNSS alerts</label>
+            <label><input type="checkbox" data-layer="legend" checked> Map legend</label>
           </div>
         </div>
       </div>
@@ -61,21 +72,89 @@
           <button type="button" id="zoom-in" aria-label="Zoom in" title="Zoom in"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button>
           <button type="button" id="zoom-out" aria-label="Zoom out" title="Zoom out"><svg class="icon" aria-hidden="true"><use href="#i-minus"/></svg></button>
         </div>
-        <button type="button" id="reset-map" aria-label="Return to the Gulf of Finland" title="Return to the Gulf of Finland"><svg class="icon" aria-hidden="true"><use href="#i-crosshair"/></svg></button>
+        <button type="button" id="reset-map" aria-label="Return to the Gulf of Finland overview" title="Return to the Gulf of Finland overview"><svg class="icon" aria-hidden="true"><use href="#i-crosshair"/></svg></button>
       </div>
-      <div class="map-legend" aria-label="Map legend">
-        <span id="source-state" class="source-state" hidden></span>
-        <span data-legend="osnma" data-auth="authenticated"><svg class="key-ship" aria-hidden="true"><use href="#i-ship"/></svg>OSNMA pass</span>
-        <span data-legend="osnma" data-auth="failed"><svg class="key-ship" aria-hidden="true"><use href="#i-ship"/></svg>Strict OSNMA</span>
-        <span data-legend="osnma" data-auth="unreported"><svg class="key-ship" aria-hidden="true"><use href="#i-ship"/></svg>No OSNMA report</span>
-        <span data-legend="simulated" hidden><i class="key-route" aria-hidden="true"></i>Simulated route</span>
-        <span data-legend="ais"><i class="key-history" aria-hidden="true"></i>Full AIS track</span>
-        <span data-legend="flags"><i class="key-review" aria-hidden="true"></i>Spoofing flag</span>
-        <span data-legend="sar"><i class="key-sar" aria-hidden="true"></i>SAR observation</span>
-        <span data-legend="origin" hidden><i class="key-origin" aria-hidden="true"></i>Demo origin</span>
-        <span data-legend="heat"><i class="key-heat" aria-hidden="true"></i>Interference heat</span>
-        <span data-legend="heat"><i class="key-estimate" aria-hidden="true"></i>CRPA estimate area</span>
-        <span data-legend="bearings"><i class="key-bearing" aria-hidden="true"></i>CRPA ±3°</span>
+      <div class="map-hud">
+        <section id="scenario-status" class="scenario-status" aria-label="Scenario status" hidden>
+          <div role="status" aria-atomic="true">
+            <h2 id="scenario-stage"></h2>
+            <p id="scenario-summary"></p>
+          </div>
+        </section>
+        <div id="reports-dock" class="reports-dock">
+          <aside class="vessel-panel" id="vessel-panel" aria-labelledby="vessel-heading" hidden>
+            <h2 id="vessel-heading">Ship reports</h2>
+            <div class="report-switch" role="group" aria-label="Report type">
+              <button type="button" id="report-ships" aria-controls="ship-reports" aria-pressed="true">Ships</button>
+              <button type="button" id="report-sensors" aria-controls="sensor-reports" aria-pressed="false">Sensors</button>
+            </div>
+            <div id="ship-reports">
+              <p id="selection-hint">Select a vessel to see its track and reports.</p>
+              <section class="vessel-detail" id="vessel-detail" aria-labelledby="detail-name" hidden>
+                <div class="detail-heading">
+                  <h3 id="detail-name"></h3>
+                  <p id="detail-voyage" class="detail-position"></p>
+                  <p id="detail-position" class="detail-position"></p>
+                </div>
+                <dl>
+                  <div data-field="osnma"><dt>OSNMA</dt><dd id="detail-osnma"></dd></div>
+                  <div><dt>C/N₀</dt><dd id="detail-cn0"></dd></div>
+                  <div><dt>Last updated</dt><dd id="detail-updated"></dd></div>
+                  <div data-field="flags"><dt>GNSS interference</dt><dd id="detail-interference"></dd></div>
+                  <div id="spoofed-report" data-field="flags"><dt>Spoofed position</dt><dd id="detail-spoofed"></dd></div>
+                  <div data-field="bearings"><dt>CRPA bearing</dt><dd id="detail-crpa"></dd></div>
+                </dl>
+                <div id="flag-events" class="flag-events" aria-label="GNSS alert events"></div>
+              </section>
+              <label class="vessel-sort">Sort by
+                <select id="vessel-sort">
+                  <option value="name">Vessel name</option>
+                  <option value="type">Vessel type</option>
+                  <option value="speed">Speed</option>
+                  <option value="flag">Flagged first</option>
+                </select>
+              </label>
+              <ul id="vessel-list" class="vessel-list"></ul>
+              <p class="data-note">Simulated GNSS carrier-to-noise density (C/N₀) in dB-Hz.</p>
+            </div>
+            <div id="sensor-reports" hidden>
+              <p class="data-note sensor-note">C/N₀ in dB-Hz, loss against nominal, and CRPA bearing.</p>
+              <ul id="sensor-list" class="sensor-list" aria-label="Buoy and coast station reports"></ul>
+            </div>
+          </aside>
+        </div>
+      </div>
+      <template id="sar-capture">
+        <figure class="satellite-image">
+          <figcaption>
+            <strong>Sentinel-1 SAR capture</strong>
+            <time></time>
+            <span>Reference SAR crop · simulated contact</span>
+            <span>Single-band GeoTIFF · 1,024 × 1,024 px</span>
+            <span>32-bit float · ≈2 m raster spacing</span>
+          </figcaption>
+          <img src="assets/ship-preview.png" width="1024" height="1024" alt="Reference satellite radar image from the uploaded SAR crop">
+        </figure>
+      </template>
+      <div id="map-legend" class="map-legend" aria-label="Map legend">
+        <span data-legend="heat"><span id="heat-label">C/N₀</span><small>&gt;44</small><i class="key-heat" aria-hidden="true"></i><small>&lt;27 dB-Hz</small></span>
+        <span id="heat-coverage" data-legend="heat" hidden></span>
+        <span data-legend="spoofHeat" hidden><i class="key-spoof-heat" aria-hidden="true"></i>Spoofing trail</span>
+        <span data-legend="sensors"><svg class="key-sensor key-sensor--buoy" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-buoy"/></svg>GPS buoy</span>
+        <span data-legend="sensors"><svg class="key-sensor" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-cell-tower"/></svg>Coast station</span>
+        <span data-legend="coverage" hidden><i class="key-coverage key-coverage--buoy" aria-hidden="true"></i>Buoy horizon · 30 km</span>
+        <span data-legend="coverage" hidden><i class="key-coverage" aria-hidden="true"></i>Station horizon · 80 km</span>
+        <span id="corridor-key"><i class="key-corridor" aria-hidden="true"></i><span id="corridor-label">Safe corridor</span></span>
+        <span data-legend="osnma" data-auth="authenticated"><svg class="key-ship" aria-hidden="true"><use href="#i-ship"/></svg>OSNMA enabled</span>
+        <span data-legend="osnma" data-auth="unreported"><svg class="key-ship" aria-hidden="true"><use href="#i-ship"/></svg>No OSNMA</span>
+        <span data-legend="ships" class="is-patrol"><svg class="key-ship" aria-hidden="true"><use href="#i-ship"/></svg>Coast Guard</span>
+        <span data-legend="ais"><i class="key-history" aria-hidden="true"></i>Selected AIS track</span>
+        <span data-legend="flags"><i class="key-review" aria-hidden="true"></i>GNSS alert</span>
+        <span class="spoofing-key" data-legend="flags" hidden><i class="key-spoofed" aria-hidden="true"></i>Spoofed position</span>
+        <span data-legend="sar"><i class="key-sar" aria-hidden="true"></i>SAR footprint</span>
+        <span id="unidentified-key" class="ghost-ship-key" hidden><svg class="key-ship" aria-hidden="true"><use href="#i-ship"/></svg>Unidentified vessel</span>
+        <span data-legend="estimate"><i class="key-estimate" aria-hidden="true"></i>Estimated source area</span>
+        <span data-legend="bearings"><i class="key-bearing" aria-hidden="true"></i>CRPA bearings</span>
       </div>
       <p id="map-notice" class="map-notice" role="status" hidden></p>
       <noscript><p class="map-notice">Enable JavaScript to use the map and replay.</p></noscript>
@@ -93,44 +172,27 @@
       <div class="timeline">
         <span id="observation-mark" class="observation-mark" aria-hidden="true" hidden></span>
         <div id="flag-marks" aria-hidden="true"></div>
-        <input id="timeline" type="range" min="0" max="180" value="90" aria-label="Vessel replay time">
+        <input id="timeline" type="range" min="0" max="270" value="0" aria-label="Vessel replay time">
         <div class="time-ticks" id="time-ticks" aria-hidden="true"></div>
       </div>
-      <button type="button" id="observation-time" class="observation-time" disabled>SAR time</button>
+      <div class="replay-speed">
+        <label for="replay-speed">Speed</label>
+        <input id="replay-speed" type="range" min="0.25" max="2" step="0.05" value="1">
+        <output id="replay-speed-value" for="replay-speed">1×</output>
+      </div>
+      <button type="button" id="observation-time" class="observation-time" disabled>Find vessel</button>
     </section>
 
     <div class="vessel-dock">
-      <button type="button" id="vessels-button" class="vessels-button" aria-expanded="false" aria-controls="vessel-panel">
-        Vessels <span id="vessel-count" class="vessel-count"></span>
-      </button>
-      <aside class="vessel-panel" id="vessel-panel" aria-labelledby="vessel-heading" hidden>
-        <h2 id="vessel-heading">Ship reports</h2>
-        <p id="selection-hint">Select a vessel to see its track and reports.</p>
-        <section class="vessel-detail" id="vessel-detail" aria-labelledby="detail-name" hidden>
-          <div class="detail-heading">
-            <h3 id="detail-name"></h3>
-            <p id="detail-voyage" class="detail-position"></p>
-            <p id="detail-position" class="detail-position"></p>
-          </div>
-          <dl>
-            <div data-field="osnma"><dt>OSNMA</dt><dd id="detail-osnma"></dd></div>
-            <div data-field="flags"><dt>Spoofing flag</dt><dd id="detail-spoofing"></dd></div>
-            <div data-field="bearings"><dt>CRPA bearing</dt><dd id="detail-crpa"></dd></div>
-            <div data-field="sar"><dt>SAR offset</dt><dd id="detail-sar"></dd></div>
-          </dl>
-          <div id="flag-events" class="flag-events" aria-label="Spoofing flag events"></div>
-        </section>
-        <label class="vessel-sort">Sort by
-          <select id="vessel-sort">
-            <option value="name">Vessel name</option>
-            <option value="type">Vessel type</option>
-            <option value="speed">Speed</option>
-            <option value="flag">Flagged first</option>
-          </select>
-        </label>
-        <ul id="vessel-list" class="vessel-list"></ul>
-        <p class="data-note">Fictional vessels and routes. The estimated source uses CRPA reports. Strict OSNMA and flags follow simulated proximity.</p>
-      </aside>
+      <div class="vessel-actions">
+        <select id="scenario-select" class="scenario-select" aria-label="Scenario">
+          <option value="1">1 · Baltic &amp; North Sea</option>
+          <option value="2">2 · Helsinki–Tallinn</option>
+        </select>
+        <button type="button" id="vessels-button" class="vessels-button" aria-expanded="false" aria-controls="vessel-panel">
+          Reports <span id="vessel-count" class="vessel-count"></span>
+        </button>
+      </div>
     </div>
   </main>
 </body>

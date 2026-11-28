@@ -1,15 +1,11 @@
-The goal of this project is to offer GNSS situational awareness for the goal of
-safe passage of ships in the Baltic sea. The scenario that we present in this
-hackathon demo is that we can provide situational awareness to deal with
-interference sources and therefore this enables safe passage of ships between
-Helsinki and Tallinn.
+# Scenario 1 · Baltic and North Sea
 
-In this demo, ships should be going between Helsinki and Tallinn, and there
-should be a 'green' (safe) zone between these cities. Then a interference event
-starts and and the ships going through will start to localize the interference
-source. The interference source is a ship, which is not transmitting AIS
-signals, but the trusted vessels going between Helsinki and Tallinn are able to
-localize it. We get a satellite image of the area that was determined where the
-interfering vessel is believed to be and the we are able to validate that there
-indeed is a vessel there. A coast guard ship will start to move to the location
-of the interfering ship, and the demo stops there.
+The replay follows 400 vessels in the Baltic and North Sea as far as the Norwegian coast, including the Helsinki–Tallinn, Helsinki–Stockholm, and Turku–Stockholm ferry corridors and traffic around the Bay of Gdańsk. Twenty vessels carry OSNMA, CRPA, or both.
+
+The simulated network includes 256 buoys and 56 coastal stations. Both types report C/N₀ and can contribute CRPA bearings. Buoys have a modeled 30 km horizon and coastal stations have an 80 km horizon. Bearings from receivers observing the same source contribute to its estimated area. An estimated area up to 12 km across can show a simulated unidentified vessel.
+
+Twelve simulated interference sources share one active window from 09:45 to 13:18 UTC. They span the eastern Gulf of Finland, the southern Baltic, and offshore areas in the Baltic and North Sea. The heatmap updates as ships and fixed receivers report.
+
+During the same window, OSNMA-equipped receivers can flag simulated spoofing near Liepāja, Ventspils, Kolka, and Riga Bay. The flags appear on the map and in ship and sensor reports. Flagged ship reports leave a purple trail through the selected replay time. Report timestamps still follow each receiver’s own update interval.
+
+Sentinel-1 SAR marks the last known location of the original unidentified vessel. Select the marker to open the imagery. A Coast Guard patrol leaves Kotka, reaches that contact, and the original interference stops.

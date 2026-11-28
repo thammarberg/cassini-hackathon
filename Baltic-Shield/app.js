@@ -1,11 +1,14 @@
-import { createChart } from "./chart.js";
-import { coneError, createInterference } from "./interference.js";
-import { createScenario } from "./scenario.js";
+import { createChart } from "./chart.js?v=heatmap-controls";
+import { createHeatmap } from "./heatmap.js?v=heatmap-controls";
+import { compactSourceContact, createInterference } from "./interference.js?v=estimated-contacts";
+import { expandRegionalScenario, expandRegionalSensors, regionalBounds } from "./scenario-1.js?v=concurrent-incidents";
+import { createScenario, formatCn0 } from "./scenario.js?v=concurrent-incidents";
+import { createSensors, renderSensors, sensorSites } from "./sensors.js?v=sensor-icons";
 
 const byId = (id) => document.getElementById(id);
 const all = (selector) => [...document.querySelectorAll(selector)];
 const theme = (name) => getComputedStyle(document.documentElement).getPropertyValue("--" + name).trim();
-const labelAuth = { authenticated: "Authenticated", failed: "Failed", unreported: "Not reported" };
+const labelAuth = { authenticated: "Authenticated", failed: "Authentication alert", unreported: "Not fitted" };
 const shipGlyph = '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-ship"></use></svg>';
 
 async function loadJSON(path) {
@@ -15,27 +18,97 @@ async function loadJSON(path) {
 }
 
 async function start() {
-  const [data, geography] = await Promise.all([loadJSON("data.json"), loadJSON("assets/geography.json")]);
-  const scenario = createScenario(data);
-  const { duration, time, dateAt } = scenario;
+  const query = new URLSearchParams(window.location.search);
+  const ferryScenario = query.get("scenario") === "2";
+  const scenarioSelect = byId("scenario-select");
+  scenarioSelect.value = ferryScenario ? "2" : "1";
+  scenarioSelect.onchange = () => {
+    query.set("scenario", scenarioSelect.value);
+    window.location.search = query.toString();
+  };
+  const dataFile = ferryScenario ? "scenario-2.json?v=sar-arrival" : "data.json";
+  const [baseData, geography, buoyFields] = await Promise.all([
+    loadJSON(dataFile),
+    loadJSON("assets/geography.json"),
+    ferryScenario ? null : loadJSON("assets/regional-buoys.json"),
+  ]);
+  const data = ferryScenario ? baseData : expandRegionalScenario(baseData);
+  const sites = ferryScenario ? sensorSites : expandRegionalSensors(sensorSites, buoyFields);
+  const scenario = createScenario(data, sites);
+  const { duration, time, dateAt, interference, sources } = scenario;
+  const reportTime = (at) => time(at) + " UTC";
   const wide = matchMedia("(min-width: 52rem)");
+  const narrow = matchMedia("(max-width: 36rem)");
   const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const { map, setBasemap } = createChart(geography, theme, reduced);
-  const inputs = all("[data-layer]");
+  const { map, setBasemap, setJammingVisible } = createChart(geography, theme, reduced, ferryScenario ? null : regionalBounds);
+  const spoofingVessels = scenario.vessels.filter((vessel) => vessel.osnma
+    && (vessel.spoofedPosition || data.spoofingAreas?.length));
+  const hasSpoofing = spoofingVessels.length > 0;
+  byId("receiver-coverage-control").hidden = ferryScenario;
+  const inputs = all("[data-layer]").filter((input) => !input.closest("label")?.hidden);
   const enabled = Object.fromEntries(inputs.map((input) => [input.dataset.layer, input.checked]));
-  const layers = Object.fromEntries(["ships", "ais", "simulated", "sar", "bearings", "heat", "origin"].map((key) => [key, L.layerGroup()]));
-  L.circleMarker(scenario.interference.position, {
-    pane: "observations", className: "source-origin", radius: 7,
-    color: theme("amber"), weight: 2, dashArray: "2 3", fillOpacity: 0,
-  }).bindTooltip("Configured demo origin", { className: "sensor-label" }).addTo(layers.origin);
-  const line = (key, options) => L.polyline([], { pane: "tracks", interactive: false, ...options }).addTo(layers[key]);
-  const simulated = line("simulated", { color: theme("route"), dashArray: "7 7", weight: 4.5 });
-  const ais = line("ais", { color: theme("ais"), weight: 3.2 });
-  const sarLine = line("sar", { pane: "observations", color: theme("sar"), dashArray: "4 4", weight: 2 });
-  const sar = L.marker([0, 0], {
-    pane: "observations",
-    icon: L.divIcon({ className: "sar-marker", html: "<span></span>", iconSize: [21, 21], iconAnchor: [10, 10] }),
-  }).bindTooltip("", { className: "sensor-label" }).addTo(layers.sar);
+  setJammingVisible(enabled.heat);
+  const layers = Object.fromEntries(["ships", "ais", "sar", "bearings", "estimate", "heat", "spoofHeat", "sensors"]
+    .map((key) => [key, L.layerGroup()]));
+  const peakHistory = ferryScenario ? {
+    from: interference.from,
+    observationsAt: (at) => [
+      ...scenario.vessels.map((vessel) => scenario.stateAt(vessel, at)),
+      ...sites.map(({ id, position }) => scenario.receiverAt(id, position, at)),
+    ],
+  } : null;
+  const heatCoverage = ferryScenario ? 58 * Math.sqrt(interference.affectedWater?.areaScale ?? 1) : 65;
+  const region = ferryScenario ? null : { bounds: regionalBounds, world: geography.world };
+  const spoofHistory = hasSpoofing ? {
+    layer: layers.spoofHeat,
+    from: interference.from,
+    reportsAt: (at) => spoofingVessels.map((vessel) => scenario.stateAt(vessel, at)),
+  } : null;
+  const { updateJamming, updateSpoofing } = createHeatmap(
+    geography.baltic, heatCoverage, layers.heat, peakHistory, region, spoofHistory,
+  );
+  if (ferryScenario) {
+    byId("heat-label").textContent = "Lowest C/N₀";
+    byId("heat-coverage").textContent = "Lowest observed C/N₀ so far";
+  } else {
+    layers.coverage = L.layerGroup(sites.map(({ type, position, horizonKm }) => L.circle(position, {
+      pane: "coverage", radius: horizonKm * 1000, interactive: false,
+      color: theme(type === "buoy" ? "buoy" : "station"),
+      weight: 1.3, opacity: type === "buoy" ? .55 : .42, fill: false,
+      dashArray: type === "buoy" ? "3 4" : null,
+    })));
+    byId("map-heading").textContent = "Baltic Sea and North Sea";
+    byId("corridor-label").textContent = "Ferry routes";
+    const overviewLabel = "Return to the Baltic and North Sea overview";
+    byId("reset-map").setAttribute("aria-label", overviewLabel);
+    byId("reset-map").title = overviewLabel;
+  }
+  const sensors = createSensors(layers.sensors, sites);
+  const corridor = L.polyline(data.corridors ?? data.corridor, {
+    pane: "tracks", color: theme("authenticated"), weight: ferryScenario ? 31 : 3,
+    opacity: ferryScenario ? .35 : .75, dashArray: ferryScenario ? null : "6 5", interactive: false,
+  }).addTo(map);
+  const ais = L.polyline([], { pane: "tracks", color: theme("ais"), weight: 3.2, interactive: false }).addTo(layers.ais);
+  const sarBounds = L.latLngBounds(interference.sar.bounds);
+  const capture = byId("sar-capture").content.firstElementChild.cloneNode(true);
+  const captureImage = capture.querySelector("img");
+  const sarOverlay = L.imageOverlay(captureImage.getAttribute("src"), sarBounds, {
+    pane: "satellite", className: "sar-raster", alt: captureImage.alt,
+  });
+  L.rectangle(sarBounds, {
+    pane: "satellite", color: theme("sar"), weight: 1.5, fillOpacity: 0,
+  }).bindTooltip("Simulated SAR footprint", { className: "sensor-label" })
+    .on("click", findVessel).addTo(layers.sar);
+  const unidentifiedIcon = L.divIcon({
+    className: "ship-marker ghost-ship-marker", html: shipGlyph,
+    iconSize: [32, 32], iconAnchor: [16, 29],
+  });
+  const unidentifiedVessel = L.marker(sarBounds.getCenter(), {
+    title: "Unidentified vessel · last known SAR position",
+    zIndexOffset: 500, icon: unidentifiedIcon,
+  }).bindTooltip("Unidentified vessel · Last updated " + reportTime(interference.sar.minute) + " (SAR)", {
+    direction: "top", offset: [0, -24], className: "ship-label",
+  }).addTo(layers.sar);
   const shipIcon = L.divIcon({
     className: "ship-marker", html: shipGlyph + '<span class="ship-flag" aria-hidden="true"></span>',
     iconSize: [32, 32], iconAnchor: [16, 16],
@@ -44,9 +117,66 @@ async function start() {
   const list = byId("vessel-list");
   const sort = byId("vessel-sort");
   const panel = byId("vessel-panel");
+  const reportsDock = byId("reports-dock");
+  const legend = byId("map-legend");
+  const unidentifiedKey = byId("unidentified-key");
   const vesselButton = byId("vessels-button");
+  const shipReports = byId("ship-reports");
+  const sensorReports = byId("sensor-reports");
+  const sensorList = byId("sensor-list");
+  const shipReportButton = byId("report-ships");
+  const sensorReportButton = byId("report-sensors");
   const timeline = byId("timeline");
+  const speedControl = byId("replay-speed");
+  const speedValue = byId("replay-speed-value");
   const sarButton = byId("observation-time");
+  const statusPanel = byId("scenario-status");
+  statusPanel.hidden = !ferryScenario;
+  const statusSummary = byId("scenario-summary");
+  const captureTime = capture.querySelector("time");
+  const captureDate = dateAt(interference.sar.minute);
+  captureTime.dateTime = captureDate.toISOString();
+  captureTime.textContent = "Replay time · " + captureDate.toLocaleDateString("en-GB", { dateStyle: "medium", timeZone: "UTC" })
+    + " · " + time(interference.sar.minute) + " UTC";
+  const SidePopup = L.Popup.extend({
+    _updateLayout() {
+      L.Popup.prototype._updateLayout.call(this);
+      // Leaflet centers popups above their anchor unless an offset is supplied.
+      this.options.offset = L.point(
+        Math.round(this._containerWidth / 2) + 20,
+        Math.round(this._container.offsetHeight / 2) - 13,
+      );
+    },
+  });
+  const sarPopup = new SidePopup({
+    className: "sar-popup", maxWidth: 400, closeOnClick: false, autoClose: false,
+    autoPanPaddingTopLeft: [16, narrow.matches ? 190 : 120],
+    autoPanPaddingBottomRight: [16, 40],
+  }).setContent(capture);
+  unidentifiedVessel.bindPopup(sarPopup).on("popupopen", () => {
+    unidentifiedVessel.closeTooltip();
+    sarOverlay.addTo(layers.sar);
+  }).on("popupclose", () => layers.sar.removeLayer(sarOverlay));
+  const dispatchMinute = scenario.vessels.find((vessel) => vessel.dispatchMinute !== undefined).dispatchMinute;
+  const arrivalMinute = interference.to ?? Infinity;
+  const stages = ferryScenario ? [
+    [0, "Safe passage", "Four ferries cross the Helsinki–Tallinn corridor."],
+    [interference.from, "GNSS interference detected", "Ferries and nearby buoys report interference around the crossing."],
+    [interference.estimateMinute, "Source area estimated", "Overlapping bearings suggest where to search."],
+    [interference.sar.minute, "Satellite imagery available", "Unidentified vessel last known location found with Sentinel-1 SAR."],
+    [dispatchMinute, "Coast Guard notified", "A patrol vessel leaves Helsinki and heads toward the unidentified vessel."],
+    [arrivalMinute, "Interference stopped", "The Coast Guard is on scene. New C/N₀ reports are returning to nominal."],
+  ] : [];
+  const sceneBounds = ferryScenario
+    ? L.latLngBounds(scenario.vessels.flatMap((vessel) => vessel.ais)).extend(sarBounds)
+    : L.latLngBounds(regionalBounds);
+  const overviewBounds = L.latLngBounds(sceneBounds.getSouthWest(), sceneBounds.getNorthEast());
+  if (ferryScenario) {
+    for (const { id, position } of sites) {
+      if (id === "western" || id === "hanko-coast") overviewBounds.extend(position);
+    }
+  }
+  let currentStage;
   let minute = scenario.initialMinute;
   let selected = null;
   let timer = null;
@@ -59,11 +189,19 @@ async function start() {
     const row = document.createElement("button");
     row.type = "button";
     row.className = "vessel-row";
-    row.innerHTML = '<span class="vessel-icon" aria-hidden="true">' + shipGlyph + '</span><span><span class="vessel-name"></span><span class="vessel-type"></span></span><span class="vessel-status"></span>';
+    row.innerHTML = '<span class="vessel-icon" aria-hidden="true">' + shipGlyph + '</span><span><span class="vessel-name"></span><span class="vessel-type"></span><span class="vessel-equipment"></span><small class="report-updated"></small></span><span class="vessel-status"><span class="vessel-cn0"></span><small class="vessel-alert"></small></span>';
     row.querySelector(".vessel-name").textContent = vessel.name;
     row.querySelector(".vessel-type").textContent = vessel.type;
+    const equipment = [];
+    if (vessel.osnma) equipment.push("OSNMA");
+    if (vessel.crpaError !== undefined) equipment.push("CRPA");
+    row.querySelector(".vessel-equipment").textContent = equipment.join(" · ") || "No OSNMA or CRPA";
     item.append(row);
-    const boat = { vessel, marker, item, row, status: row.querySelector(".vessel-status"), aoa: null };
+    const boat = {
+      vessel, marker, item, row, crpaError: vessel.crpaError,
+      status: row.querySelector(".vessel-status"),
+      updated: row.querySelector(".report-updated"), cn0: row.querySelector(".vessel-cn0"), alert: row.querySelector(".vessel-alert"), reading: null,
+    };
     marker.on("click", () => select(boat));
     row.addEventListener("click", () => {
       if (!wide.matches) setPanel(false);
@@ -71,7 +209,24 @@ async function start() {
     });
     return boat;
   });
-  const updateInterference = createInterference(scenario.interference, boats, layers.bearings, layers.heat);
+  const observers = [...boats, ...sensors];
+  const updateSources = sources.map((source, index) => createInterference(source, index, observers, layers));
+  const estimatedVessels = sources.map((source) => {
+    if (ferryScenario || source.sar) return null;
+    const popup = document.createElement("div");
+    const title = document.createElement("h3");
+    title.textContent = "Unidentified vessel";
+    const detail = document.createElement("p");
+    detail.textContent = "Simulated contact from overlapping CRPA bearings.";
+    const measurement = document.createElement("p");
+    popup.append(title, detail, measurement);
+    const marker = L.marker(source.position, {
+      title: "Unidentified vessel · estimated location", zIndexOffset: 500, icon: unidentifiedIcon,
+    }).bindTooltip("Unidentified vessel · CRPA estimate", {
+      direction: "top", offset: [0, -24], className: "ship-label",
+    }).bindPopup(popup, { className: "sensor-report", minWidth: 200 });
+    return { marker, measurement };
+  });
 
   function sortBoats() {
     const sorted = [...boats].sort((a, b) => {
@@ -94,20 +249,32 @@ async function start() {
     vesselButton.setAttribute("aria-expanded", open);
   }
 
+  function setReportView(view) {
+    const isSensors = view === "sensors";
+    shipReportButton.setAttribute("aria-pressed", !isSensors);
+    sensorReportButton.setAttribute("aria-pressed", isSensors);
+    shipReports.hidden = isSensors;
+    sensorReports.hidden = !isSensors;
+    byId("vessel-heading").textContent = isSensors ? "Sensor reports" : "Ship reports";
+    byId("vessel-count").textContent = isSensors ? sensors.length : boats.length;
+    panel.scrollTop = 0;
+  }
+
   function fit(bounds, maxZoom) {
-    const right = wide.matches && !panel.hidden ? panel.offsetWidth + 36 : 20;
-    map.fitBounds(bounds, { maxZoom, paddingTopLeft: [20, 72], paddingBottomRight: [right, 80], animate: false });
+    const left = wide.matches ? reportsDock.offsetWidth + 32 : 20;
+    const top = narrow.matches ? 185 : 104;
+    map.fitBounds(bounds, { maxZoom, paddingTopLeft: [left, top], paddingBottomRight: [24, 80], animate: false });
   }
 
   function select(boat) {
+    setReportView("ships");
     selected?.marker.closeTooltip();
     selected = boat;
     render();
+    if (!sarPopup.isOpen() && !map.getBounds().contains(boat.state.position)) {
+      map.panTo(boat.state.position, { animate: false });
+    }
     boat.marker.openTooltip();
-    const { vessel } = boat;
-    const points = [...vessel.ais, ...(enabled.simulated ? vessel.simulatedRoute || vessel.ais : []),
-      ...(enabled.sar && vessel.sar ? [vessel.sar.position] : [])];
-    fit(L.latLngBounds(points).pad(.27), 9);
     renderFlagEvents();
   }
 
@@ -116,11 +283,11 @@ async function start() {
     const marks = byId("flag-marks");
     events.replaceChildren();
     marks.replaceChildren();
-    if (!enabled.source || !enabled.flags || !selected) return;
-    for (const { at, active } of scenario.flagEvents(selected.vessel)) {
+    if (!enabled.flags || !selected) return;
+    for (const { at, active, label } of scenario.flagEvents(selected.vessel)) {
       const button = document.createElement("button");
       button.type = "button";
-      button.textContent = time(at) + " UTC · " + (active ? "Flag raised" : "Flag cleared");
+      button.textContent = time(at) + " UTC · " + label + (active ? " raised" : " cleared");
       button.addEventListener("click", () => jump(at));
       events.append(button);
       const mark = document.createElement("span");
@@ -130,34 +297,30 @@ async function start() {
     }
   }
 
-  function renderSelection(sourceOn) {
-    const { vessel, state, aoa } = selected || {};
-    const observation = enabled.sar ? vessel?.sar : null;
-    ais.setLatLngs(vessel?.ais || []);
-    simulated.setLatLngs(vessel ? vessel.simulatedRoute || vessel.ais : []);
-    if (observation) {
-      sar.setLatLng(observation.position).setTooltipContent(vessel.name + " · SAR · " + time(observation.minute) + " UTC");
-      sarLine.setLatLngs(minute === observation.minute && enabled.ais ? [state.position, observation.position] : []);
-    }
-    sarButton.disabled = !observation;
-    byId("observation-mark").hidden = !observation;
-    if (observation) timeline.parentElement.style.setProperty("--observation", 100 * observation.minute / duration + "%");
+  function renderSelection() {
+    const { vessel, state, reading } = selected || {};
+    ais.setLatLngs(vessel ? scenario.trackHistory(vessel, minute) : []);
     byId("vessel-detail").hidden = !vessel;
     byId("selection-hint").hidden = !!vessel;
     if (!vessel) return;
-    const offset = observation && L.latLng(scenario.trackAt(vessel, observation.minute).position).distanceTo(observation.position);
+    const hasCrpa = vessel.crpaError !== undefined;
     const details = {
       name: vessel.name,
       voyage: vessel.origin + " to " + vessel.destination,
       position: state.speed.toFixed(1) + " kn · " + Math.round(state.course) % 360 + "° COG",
-      osnma: (state.flagged ? "Strict · " : "Normal · ") + labelAuth[state.auth].toLowerCase(),
-      spoofing: state.flagged ? "Attempt detected" : "Clear",
-      crpa: !enabled.source ? "Source disabled" : !sourceOn ? "Source off" : aoa == null ? "No report" : aoa.toFixed(1) + "° ±" + coneError + "°",
-      sar: offset === null || offset === undefined ? "No observation" : (offset / 1000).toFixed(1) + " km at " + time(observation.minute),
+      osnma: labelAuth[state.auth],
+      interference: state.interferenceAlert ? "Alert" : state.drop >= 1 ? "Signal detected" : "Clear",
+      spoofed: !vessel.osnma ? "Unavailable" : state.spoofed ? "Flagged" : "Clear",
+      cn0: formatCn0(state.cn0),
+      updated: reportTime(state.updatedAt),
+      crpa: !hasCrpa ? "Not fitted" : !state.crpaActive ? "Standby"
+        : state.updatedAt < (vessel.dispatchMinute ?? -Infinity) ? "Awaiting report"
+        : state.crpaShadowed ? "Coastal shadow"
+        : reading ? reading.aoa.toFixed(1) + "° ±" + reading.spread + "°" : "No signal",
     };
     for (const [key, value] of Object.entries(details)) byId("detail-" + key).textContent = value;
-    byId("detail-osnma").dataset.tone = state.flagged ? "failed" : "";
-    byId("detail-spoofing").dataset.tone = state.flagged ? "failed" : "";
+    byId("detail-interference").dataset.tone = state.interferenceAlert ? "review" : "";
+    byId("detail-spoofed").dataset.tone = state.spoofed ? "review" : "";
   }
 
   function render() {
@@ -168,47 +331,108 @@ async function start() {
     timeline.style.setProperty("--played", 100 * minute / duration + "%");
     timeline.setAttribute("aria-valuetext", time(minute) + " UTC");
 
+    const sourceOn = scenario.sourceOnAt(minute);
+    const patrolStatus = minute < dispatchMinute ? "Standby" : minute >= arrivalMinute ? "On scene" : "";
+    const hasObservation = minute >= interference.sar.minute;
+    if (ferryScenario) {
+      const stage = stages.findLast(([at]) => minute >= at);
+      if (stage !== currentStage) {
+        currentStage = stage;
+        byId("scenario-stage").textContent = stage[1];
+        statusSummary.textContent = stage[2];
+        statusSummary.hidden = !stage[2];
+        statusPanel.dataset.active = sourceOn;
+        corridor.setStyle({ color: theme(sourceOn ? "amber" : "authenticated") });
+        byId("corridor-key").dataset.affected = sourceOn;
+        byId("corridor-label").textContent = sourceOn ? "Corridor affected" : "Safe corridor";
+      }
+    }
+    sarButton.disabled = !enabled.sar;
+    byId("observation-mark").hidden = !enabled.sar;
+
     for (const [key, layer] of Object.entries(layers)) {
-      const available = key === "sar" ? selected?.vessel.sar : key !== "origin" || enabled.source;
-      if (enabled[key] && available) layer.addTo(map);
+      if (enabled[key] && (key !== "sar" || hasObservation)) layer.addTo(map);
       else layer.remove();
     }
 
     for (const boat of boats) {
       const { vessel, marker, row, status } = boat;
-      const state = boat.state = scenario.stateAt(vessel, minute, enabled.source);
-      const auth = enabled.osnma ? (state.flagged ? "failed" : state.auth) : "unreported";
+      const state = boat.state = scenario.stateAt(vessel, minute);
+      const auth = enabled.osnma ? state.auth : "unreported";
       const flagged = enabled.flags && state.flagged;
+      const spoofed = enabled.flags && state.spoofed;
+      const isPatrol = vessel.dispatchMinute !== undefined;
       marker.setLatLng(state.position).setZIndexOffset(boat === selected ? 700 : 0);
       const element = marker.getElement();
       if (element) {
         element.dataset.auth = auth;
+        element.classList.toggle("is-patrol", isPatrol);
         element.classList.toggle("is-flagged", flagged);
+        element.classList.toggle("is-spoofed", spoofed);
         element.classList.toggle("is-selected", boat === selected);
         element.classList.toggle("is-westbound", state.course >= 180);
         element.setAttribute("aria-label", vessel.name);
         element.setAttribute("aria-pressed", boat === selected);
       }
       row.dataset.auth = auth;
+      row.classList.toggle("is-patrol", isPatrol);
       row.setAttribute("aria-pressed", boat === selected);
-      status.textContent = flagged ? "Spoofing" : state.speed.toFixed(1) + " kn";
-      status.dataset.status = flagged ? "review" : "";
+      boat.cn0.textContent = "C/N₀ " + formatCn0(state.cn0);
+      const updated = "Last updated · " + reportTime(state.updatedAt);
+      if (boat.updated.textContent !== updated) {
+        boat.updated.textContent = updated;
+        marker.setTooltipContent(vessel.name + " · " + updated);
+      }
+      boat.alert.textContent = spoofed ? "Spoofed position"
+        : flagged ? "Interference alert" : isPatrol ? patrolStatus : "";
+      status.dataset.status = spoofed ? "spoofed" : flagged ? "review" : "";
     }
-    const sourceOn = enabled.source && scenario.sourceOnAt(minute);
-    updateInterference(sourceOn);
-    renderSelection(sourceOn);
-    const sourceState = byId("source-state");
-    sourceState.textContent = !enabled.source ? "Source disabled" : sourceOn ? "Source on" : "Source off";
-    sourceState.dataset.active = sourceOn;
-    sourceState.hidden = !(enabled.bearings || enabled.heat || enabled.flags);
+    for (const sensor of sensors) sensor.state = scenario.receiverAt(sensor.id, sensor.position, minute);
+    for (const observer of observers) observer.reading = null;
+    let estimateVisible = false;
+    let contactVisible = false;
+    for (const [index, source] of sources.entries()) {
+      const hasEstimate = minute >= source.estimateMinute && minute < (source.to ?? Infinity);
+      const outline = updateSources[index](hasEstimate, enabled.sensors);
+      estimateVisible ||= outline.length >= 3;
+      const vessel = estimatedVessels[index];
+      if (!vessel) continue;
+      const contact = compactSourceContact(outline);
+      if (contact) {
+        vessel.marker.setLatLng(contact.position).addTo(layers.estimate);
+        vessel.measurement.textContent = reportTime(minute) + " · Estimated span " + contact.spanKm.toFixed(1) + " km";
+        contactVisible = true;
+      } else {
+        layers.estimate.removeLayer(vessel.marker);
+      }
+    }
+    legend.hidden = !enabled.legend;
+    unidentifiedKey.hidden = !(enabled.sar && hasObservation) && !(enabled.estimate && contactVisible);
+    renderSensors(sensors, sensorList, enabled.flags, reportTime);
+    if (enabled.heat) updateJamming(observers.map(({ state }) => state), minute);
+    const hasSpoofTrail = enabled.spoofHeat && updateSpoofing?.(minute);
+    renderSelection();
     sortBoats();
+    const hasReadings = observers.some((observer) => observer.reading);
+    const hasAlerts = (enabled.ships && boats.some((boat) => boat.state.interferenceAlert))
+      || (enabled.sensors && sensors.some((sensor) => sensor.state.flagged));
+    const hasSpoofed = (enabled.ships && boats.some((boat) => boat.state.spoofed))
+      || (enabled.sensors && sensors.some((sensor) => sensor.state.spoofed));
     for (const label of all("[data-legend]")) {
       const key = label.dataset.legend;
-      label.hidden = !enabled[key] || ((key === "osnma" || key === "flags") && !enabled.ships) || (key === "sar" && !selected?.vessel.sar)
-        || (!sourceOn && (key === "bearings" || key === "heat")) || (key === "origin" && !enabled.source);
+      if (label.classList.contains("spoofing-key")) {
+        label.hidden = !enabled.flags || !hasSpoofed;
+        continue;
+      }
+      label.hidden = !enabled[key] || (key === "osnma" && !enabled.ships)
+        || (key === "spoofHeat" && !hasSpoofTrail)
+        || (label.id === "heat-coverage" && (!ferryScenario || minute < interference.from))
+        || (key === "sar" && !hasObservation) || (key === "estimate" && !estimateVisible)
+        || (key === "ais" && !selected) || (key === "flags" && !hasAlerts) || (key === "bearings" && !hasReadings);
     }
-    document.querySelector(".map-legend").hidden = sourceState.hidden && !all("[data-legend]").some((label) => !label.hidden);
-    for (const field of all("[data-field]")) field.hidden = !enabled[field.dataset.field];
+    for (const field of all("[data-field]")) {
+      field.hidden = !enabled[field.dataset.field] || (field.id === "spoofed-report" && !hasSpoofing);
+    }
   }
 
   function pause() {
@@ -231,9 +455,17 @@ async function start() {
     render();
   }
 
-  const reset = () => fit(wide.matches ? [[59.29, 22.7], [60.62, 28.01]] : [[59.43, 23.45], [60.38, 27.45]], 9);
+  function findVessel() {
+    jump(Math.max(minute, interference.sar.minute));
+    if (!wide.matches) setPanel(false);
+    fit(sarBounds.pad(.2), 15);
+  }
+
+  const reset = () => fit((wide.matches ? overviewBounds : sceneBounds).pad(.06), 10);
   for (const input of inputs) input.addEventListener("change", () => {
-    enabled[input.dataset.layer] = input.checked;
+    const key = input.dataset.layer;
+    enabled[key] = input.checked;
+    if (key === "heat") setJammingVisible(input.checked);
     render();
     renderFlagEvents();
   });
@@ -255,38 +487,57 @@ async function start() {
     setMenu(false);
   });
   vesselButton.onclick = () => setPanel(panel.hidden);
+  shipReportButton.onclick = () => setReportView("ships");
+  sensorReportButton.onclick = () => setReportView("sensors");
   sort.onchange = sortBoats;
   wide.addEventListener("change", () => setPanel(wide.matches));
   new ResizeObserver(() => map.invalidateSize({ pan: false })).observe(byId("map"));
+  new ResizeObserver(() => {
+    legend.parentElement.style.setProperty("--legend-height", legend.offsetHeight + "px");
+  }).observe(legend);
   byId("zoom-in").onclick = () => map.zoomIn();
   byId("zoom-out").onclick = () => map.zoomOut();
   byId("reset-map").onclick = reset;
-  byId("play").onclick = () => {
-    if (timer) return pause();
-    if (minute === duration) jump(0);
-    setPlaying(true);
+  function schedulePlayback() {
+    clearInterval(timer);
     timer = setInterval(() => {
       minute += 1;
       render();
       if (minute === duration) pause();
-    }, 145);
+    }, 145 / Number(speedControl.value));
+  }
+
+  speedControl.oninput = () => {
+    const speed = Number(speedControl.value);
+    speedValue.value = speed + "×";
+    speedControl.setAttribute("aria-valuetext", speed + " times");
+    if (timer) schedulePlayback();
+  };
+  speedControl.oninput();
+  byId("play").onclick = () => {
+    if (timer) return pause();
+    if (minute === duration) {
+      reset();
+      jump(0);
+    }
+    setPlaying(true);
+    schedulePlayback();
   };
   timeline.oninput = () => jump(timeline.value);
-  sarButton.onclick = () => jump(selected.vessel.sar.minute);
-  sar.on("click", () => jump(selected.vessel.sar.minute));
+  sarButton.onclick = findVessel;
+  timeline.parentElement.style.setProperty("--observation", 100 * interference.sar.minute / duration + "%");
 
-  byId("vessel-count").textContent = boats.length;
   byId("scenario-date").textContent = dateAt(0).toLocaleDateString("en-GB", { dateStyle: "medium", timeZone: "UTC" });
-  byId("source-state").title = "Source on " + time(scenario.interference.from) + "–" + time(scenario.interference.to) + " UTC";
   timeline.max = duration;
   for (let i = 0; i <= 4; i++) {
     const tick = document.createElement("span");
     tick.textContent = time(i * duration / 4);
     byId("time-ticks").append(tick);
   }
+  setReportView("ships");
   setPanel(wide.matches);
   reset();
-  setBasemap("street");
+  setBasemap(ferryScenario ? "street" : "simple");
   render();
 }
 

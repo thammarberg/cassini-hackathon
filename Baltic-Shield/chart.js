@@ -1,4 +1,4 @@
-export function createChart(geography, theme, reduceMotion) {
+export function createChart(geography, theme, reduceMotion, regionalBounds) {
   const map = L.map("map", {
     zoomControl: false,
     scrollWheelZoom: true,
@@ -12,12 +12,12 @@ export function createChart(geography, theme, reduceMotion) {
   });
 
   for (const [name, zIndex] of Object.entries({
-    geography: 195, labels: 255, heat: 320, tracks: 398, bearings: 402, observations: 420,
+    geography: 195, labels: 255, heat: 350, spoofHeat: 360, coverage: 375, tracks: 398, bearings: 402, observations: 420, satellite: 430,
   })) {
     map.createPane(name).style.zIndex = zIndex;
   }
   map.attributionControl.setPrefix(false);
-  L.control.scale({ imperial: false, maxWidth: 80 }).addTo(map);
+  L.control.scale({ imperial: false, maxWidth: 135 }).addTo(map);
 
   const osmCredit = '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors';
   const natureCredit = '<a href="https://www.naturalearthdata.com/" target="_blank" rel="noreferrer">Natural Earth</a>';
@@ -30,6 +30,14 @@ export function createChart(geography, theme, reduceMotion) {
   });
 
   const simple = L.layerGroup([], { attribution: natureCredit });
+  const regionalWater = regionalBounds ? L.rectangle(regionalBounds, {
+    pane: "geography", stroke: false, fill: true, fillColor: theme("regional-water"),
+    fillOpacity: 1, interactive: false,
+  }).addTo(simple) : null;
+
+  function setJammingVisible(visible) {
+    regionalWater?.setStyle({ fillOpacity: visible ? 1 : 0 });
+  }
   const landStyle = { color: "#48554d", weight: 0.8, fillColor: theme("land"), fillOpacity: 1 };
   for (const [shape, style] of [
     [geography.world, landStyle],
@@ -61,6 +69,21 @@ export function createChart(geography, theme, reduceMotion) {
     mapLabel("Estonia", 59.22, 25.66, "country"),
     mapLabel("Gulf of Finland", 59.69, 24.63, "water"),
   ]);
+  const seaLabels = L.layerGroup([
+    mapLabel("Baltic Sea", 57.80, 17.25, "water"),
+    mapLabel("North Sea", 56.52, 3.90, "water"),
+    mapLabel("Gulf of Bothnia", 63.81, 21.15, "water"),
+    mapLabel("Stockholm", 59.33, 18.12, "city"),
+    mapLabel("Turku", 60.44, 22.25, "city"),
+    mapLabel("Gdańsk", 54.37, 18.68, "city"),
+    mapLabel("Latvia", 56.93, 24.71, "country"),
+    mapLabel("Gothenburg", 57.70, 11.94, "city"),
+    mapLabel("Bergen", 60.39, 5.32, "city"),
+    mapLabel("Stavanger", 58.97, 5.73, "city"),
+    mapLabel("Aberdeen", 57.15, -2.09, "city"),
+    mapLabel("Rotterdam", 51.92, 4.48, "city"),
+  ]);
+  if (regionalBounds) simple.addLayer(seaLabels);
   const basemaps = { street, simple, maritime: L.layerGroup([street, seamarks]) };
   const basemapButtons = document.querySelectorAll("[data-base]");
   let activeBasemap;
@@ -75,8 +98,10 @@ export function createChart(geography, theme, reduceMotion) {
 
   for (const button of basemapButtons) button.addEventListener("click", () => setBasemap(button.dataset.base));
   map.on("zoomend", () => {
-    if (map.getZoom() >= 6) simple.addLayer(regionalLabels);
+    const localZoom = map.getZoom() >= 6;
+    if (localZoom) simple.addLayer(regionalLabels);
     else simple.removeLayer(regionalLabels);
+    if (regionalBounds) map.getContainer().classList.toggle("regional-overview", !localZoom);
   });
-  return { map, setBasemap };
+  return { map, setBasemap, setJammingVisible };
 }

@@ -1,94 +1,99 @@
-export const coneError = 3;
-const reachKm = 100;
-const estimateFloorKm = 5;
-const kmPerProjectedMeter = 0.0005;
 const project = (position) => L.CRS.EPSG3857.project(L.latLng(position));
 const unproject = (point) => L.CRS.EPSG3857.unproject(point);
 const ray = (angle) => L.point(Math.sin(angle * Math.PI / 180), Math.cos(angle * Math.PI / 180));
+const cross = (a, b) => a.x * b.y - a.y * b.x;
 
-export function createInterference(source, boats, cones, heat) {
+export function createInterference(source, sourceIndex, observers, { bearings, estimate }) {
   const target = project(source.position);
-  const heatmap = L.imageOverlay("assets/heat.svg", [[0, 0], [1, 1]], {
-    pane: "heat", className: "interference-heatmap", alt: "",
-  });
-  const heatRadius = source.radiusKm / kmPerProjectedMeter;
+  // Give the projected cones a small margin beyond the simulated detection range.
+  const reach = source.detectionRangeKm * 2200;
+  const receivers = observers.filter(({ crpaError }) => crpaError !== undefined)
+    .map((observer) => ({ observer, cone: null }));
   const estimateArea = L.polygon([], {
-    pane: "observations", className: "source-estimate", color: "#ffcf8e", weight: 1.6,
-    dashArray: "4 4", fillColor: "#ead0a0", fillOpacity: .1,
-  }).bindTooltip("CRPA source estimate area", { className: "sensor-label" });
-  const reports = boats.filter(({ vessel }) => vessel.crpaError !== undefined).map((boat) => ({
-    boat,
-    cone: L.polygon([], { pane: "bearings", color: "#e5ac63", weight: 1.25, fillColor: "#e9ae56", fillOpacity: .13, interactive: false }),
-  }));
+    pane: "observations", color: "#ffcf8e", weight: 1.6, dashArray: "4 4",
+    fillColor: "#ead0a0", fillOpacity: .18, interactive: false,
+  });
 
-  function update(sourceOn) {
-    if (!sourceOn) {
-      cones.clearLayers();
-      heat.clearLayers();
-      for (const { boat } of reports) boat.aoa = null;
-      return;
-    }
-    const readings = reports.map((report) => {
-      const { boat, cone } = report;
-      const { position } = boat.state;
+  return function update(hasEstimate, showFixed) {
+    const wedges = [];
+    for (const receiver of receivers) {
+      const { observer } = receiver;
+      const { crpaError, fixed, state } = observer;
+      const { drop, updatedAt, crpaActive = true, crpaShadowed } = state;
+      const position = state.reportPosition ?? state.position;
+      const standbyReport = updatedAt < (observer.vessel?.dispatchMinute ?? -Infinity);
+      // Weak or clear-side receptions have no usable bearing in the replay.
+      if (state.sourceIndex !== sourceIndex || !crpaActive || crpaShadowed || standbyReport
+          || drop < 3 || (fixed && !showFixed) || L.latLng(position).distanceTo(source.position) > source.detectionRangeKm * 1000) {
+        if (receiver.cone) bearings.removeLayer(receiver.cone);
+        continue;
+      }
+      const cone = receiver.cone ??= L.polygon([], {
+        pane: "bearings", color: fixed ? "#8ed2df" : "#e5ac63",
+        weight: fixed ? .8 : 1, interactive: false,
+      });
       const origin = project(position);
       const delta = target.subtract(origin);
       const angle = Math.atan2(delta.x, delta.y) * 180 / Math.PI;
-      boat.aoa = (angle + boat.vessel.crpaError + 360) % 360;
-      const direction = ray(boat.aoa);
-      const edges = [-coneError, 0, coneError].map((delta) =>
-        unproject(origin.add(ray(boat.aoa + delta).multiplyBy(reachKm / kmPerProjectedMeter))));
-      cone.setLatLngs([position, ...edges]).addTo(cones);
-      return { origin, direction };
-    });
-    const fix = fitBearings(readings);
-    const heatCenter = fix?.point || target;
-    const size = [heatRadius, heatRadius];
-    heatmap.setBounds(L.latLngBounds(unproject(heatCenter.subtract(size)), unproject(heatCenter.add(size)))).addTo(heat);
-    if (fix) estimateArea.setLatLngs(fix.area).addTo(heat);
-    else heat.removeLayer(estimateArea);
-  }
-  return update;
+      const aoa = (angle + crpaError + 360) % 360;
+      const strength = Math.min(1, drop / 22);
+      const spread = Math.round(3 + 6 * (1 - strength));
+      const wedge = [origin, ...[spread, -spread].map((offset) =>
+        origin.add(ray(aoa + offset).multiplyBy(reach)))];
+      observer.reading = { aoa, spread };
+      const contrast = fixed ? .5 : 1;
+      cone.setLatLngs(wedge.map(unproject)).setStyle({
+        opacity: (.25 + .65 * strength) * contrast,
+        fillOpacity: (.025 + .1 * strength) * contrast,
+      }).addTo(bearings);
+      wedges.push(wedge);
+    }
+
+    const area = hasEstimate && wedges.length >= 2 ? wedges.reduce(intersect) : [];
+    if (area.length < 3) {
+      estimate.removeLayer(estimateArea);
+      return [];
+    }
+    const outline = area.map(unproject);
+    estimateArea.setLatLngs(outline).addTo(estimate);
+    return outline;
+  };
 }
 
-// Least-squares intersection of the observed bearing lines in local map space.
-function fitBearings(readings) {
-  if (readings.length < 2) return null;
-  const anchor = readings[0].origin;
-  let xx = 0, xy = 0, yy = 0, bx = 0, by = 0;
-  for (const { origin, direction } of readings) {
-    const [nx, ny] = [direction.y, -direction.x];
-    const offset = origin.subtract(anchor);
-    const dot = nx * offset.x + ny * offset.y;
-    xx += nx * nx;
-    xy += nx * ny;
-    yy += ny * ny;
-    bx += nx * dot;
-    by += ny * dot;
+export function compactSourceContact(outline, maxSpanKm = 12) {
+  if (outline.length < 3) return null;
+  let spanKm = 0;
+  for (const [index, point] of outline.entries()) {
+    for (let other = 0; other < index; other++) {
+      spanKm = Math.max(spanKm, point.distanceTo(outline[other]) / 1000);
+      if (spanKm > maxSpanKm) return null;
+    }
   }
-  const det = xx * yy - xy * xy;
-  if (det < .03) return null;
-  const point = anchor.add([(yy * bx - xy * by) / det, (xx * by - xy * bx) / det]);
-  if (readings.some(({ origin, direction }) => {
-    const delta = point.subtract(origin);
-    return delta.x * direction.x + delta.y * direction.y < 0;
-  })) return null;
-  // Angular spread grows with range. Weak crossing angles stretch the estimate along one axis.
-  const meanRange = readings.reduce((sum, { origin }) => sum + origin.distanceTo(point), 0) / readings.length;
-  const spread = meanRange * Math.tan(coneError * Math.PI / 180);
-  const trace = xx + yy;
-  const difference = Math.hypot(xx - yy, 2 * xy);
-  const floor = estimateFloorKm / kmPerProjectedMeter;
-  const axisX = Math.hypot(floor, spread * Math.sqrt(2 * trace / (trace + difference)));
-  const axisY = Math.hypot(floor, spread * Math.sqrt(2 * trace / (trace - difference)));
-  const angle = Math.atan2(2 * xy, xx - yy) / 2;
-  const cos = Math.cos(angle);
-  const sin = Math.sin(angle);
-  const area = Array.from({ length: 32 }, (_, index) => {
-    const step = index * Math.PI / 16;
-    const x = axisX * Math.cos(step);
-    const y = axisY * Math.sin(step);
-    return unproject(point.add([x * cos - y * sin, x * sin + y * cos]));
-  });
-  return { point, area };
+
+  // The overlap of the cones is convex, so averaging its vertices stays inside the estimate.
+  let center = L.point(0, 0);
+  for (const point of outline) center = center.add(project(point));
+  return { position: unproject(center.divideBy(outline.length)), spanKm };
+}
+
+// Clip the current overlap to the three edges of the next bearing cone.
+function intersect(subject, wedge) {
+  for (let index = 0; index < wedge.length && subject.length; index++) {
+    const start = wedge[index];
+    const edge = wedge[(index + 1) % wedge.length].subtract(start);
+    const points = [];
+    let previous = subject.at(-1);
+    let before = cross(edge, previous.subtract(start));
+    for (const point of subject) {
+      const side = cross(edge, point.subtract(start));
+      if ((side >= 0) !== (before >= 0)) {
+        points.push(previous.add(point.subtract(previous).multiplyBy(before / (before - side))));
+      }
+      if (side >= 0) points.push(point);
+      previous = point;
+      before = side;
+    }
+    subject = points;
+  }
+  return subject;
 }
