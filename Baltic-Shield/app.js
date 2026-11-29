@@ -1,5 +1,5 @@
-import { createChart } from "./chart.js?v=heatmap-controls";
-import { createHeatmap } from "./heatmap.js?v=heatmap-controls";
+import { createChart, createCountryFlags } from "./chart.js?v=country-flag-size";
+import { createHeatmap, jammingGradient } from "./heatmap.js?v=jamming-swatch-shape";
 import { compactSourceContact, createInterference } from "./interference.js?v=estimated-contacts";
 import { expandRegionalScenario, expandRegionalSensors, regionalBounds } from "./scenario-1.js?v=concurrent-incidents";
 import { createScenario, formatCn0 } from "./scenario.js?v=concurrent-incidents";
@@ -45,11 +45,25 @@ async function start() {
     && (vessel.spoofedPosition || data.spoofingAreas?.length));
   const hasSpoofing = spoofingVessels.length > 0;
   byId("receiver-coverage-control").hidden = ferryScenario;
+  byId("country-flags-control").hidden = !ferryScenario;
   const inputs = all("[data-layer]").filter((input) => !input.closest("label")?.hidden);
   const enabled = Object.fromEntries(inputs.map((input) => [input.dataset.layer, input.checked]));
   setJammingVisible(enabled.heat);
   const layers = Object.fromEntries(["ships", "ais", "sar", "bearings", "estimate", "heat", "spoofHeat", "sensors"]
     .map((key) => [key, L.layerGroup()]));
+  const countryFlags = ferryScenario ? createCountryFlags() : null;
+  if (countryFlags) {
+    layers.countries = countryFlags.layer;
+    byId("country-flag-size-control").hidden = false;
+    const sizeInput = byId("country-flag-size");
+    const sizeOutput = byId("country-flag-size-value");
+    sizeInput.value = countryFlags.flagWidth;
+    sizeOutput.value = countryFlags.flagWidth + " px";
+    sizeInput.oninput = () => {
+      countryFlags.setSize(sizeInput.valueAsNumber);
+      sizeOutput.value = sizeInput.value + " px";
+    };
+  }
   const peakHistory = ferryScenario ? {
     from: interference.from,
     observationsAt: (at) => [
@@ -67,10 +81,7 @@ async function start() {
   const { updateJamming, updateSpoofing } = createHeatmap(
     geography.baltic, heatCoverage, layers.heat, peakHistory, region, spoofHistory,
   );
-  if (ferryScenario) {
-    byId("heat-label").textContent = "Lowest C/N₀";
-    byId("heat-coverage").textContent = "Lowest observed C/N₀ so far";
-  } else {
+  if (!ferryScenario) {
     layers.coverage = L.layerGroup(sites.map(({ type, position, horizonKm }) => L.circle(position, {
       pane: "coverage", radius: horizonKm * 1000, interactive: false,
       color: theme(type === "buoy" ? "buoy" : "station"),
@@ -119,6 +130,8 @@ async function start() {
   const panel = byId("vessel-panel");
   const reportsDock = byId("reports-dock");
   const legend = byId("map-legend");
+  const jammingScale = byId("jamming-scale");
+  jammingScale.style.setProperty("--jamming-gradient", jammingGradient);
   const unidentifiedKey = byId("unidentified-key");
   const vesselButton = byId("vessels-button");
   const shipReports = byId("ship-reports");
@@ -171,7 +184,9 @@ async function start() {
     ? L.latLngBounds(scenario.vessels.flatMap((vessel) => vessel.ais)).extend(sarBounds)
     : L.latLngBounds(regionalBounds);
   const overviewBounds = L.latLngBounds(sceneBounds.getSouthWest(), sceneBounds.getNorthEast());
-  if (ferryScenario) {
+  if (countryFlags) {
+    for (const position of countryFlags.overviewPositions) sceneBounds.extend(position);
+    overviewBounds.extend(sceneBounds);
     for (const { id, position } of sites) {
       if (id === "western" || id === "hanko-coast") overviewBounds.extend(position);
     }
@@ -179,6 +194,7 @@ async function start() {
   let currentStage;
   let minute = scenario.initialMinute;
   let selected = null;
+  let flagEventItems = [];
   let timer = null;
   let order = "";
 
@@ -269,22 +285,22 @@ async function start() {
   function select(boat) {
     setReportView("ships");
     selected?.marker.closeTooltip();
+    const selectionChanged = selected !== boat;
     selected = boat;
+    if (selectionChanged) prepareFlagEvents(boat.vessel);
     render();
     if (!sarPopup.isOpen() && !map.getBounds().contains(boat.state.position)) {
       map.panTo(boat.state.position, { animate: false });
     }
     boat.marker.openTooltip();
-    renderFlagEvents();
   }
 
-  function renderFlagEvents() {
+  function prepareFlagEvents(vessel) {
     const events = byId("flag-events");
     const marks = byId("flag-marks");
     events.replaceChildren();
     marks.replaceChildren();
-    if (!enabled.flags || !selected) return;
-    for (const { at, active, label } of scenario.flagEvents(selected.vessel)) {
+    flagEventItems = scenario.flagEvents(vessel).map(({ at, active, label }) => {
       const button = document.createElement("button");
       button.type = "button";
       button.textContent = time(at) + " UTC · " + label + (active ? " raised" : " cleared");
@@ -294,7 +310,8 @@ async function start() {
       mark.className = active ? "flag-raised" : "flag-cleared";
       mark.style.left = 100 * at / duration + "%";
       marks.append(mark);
-    }
+      return { at, button, mark };
+    });
   }
 
   function renderSelection() {
@@ -302,6 +319,11 @@ async function start() {
     ais.setLatLngs(vessel ? scenario.trackHistory(vessel, minute) : []);
     byId("vessel-detail").hidden = !vessel;
     byId("selection-hint").hidden = !!vessel;
+    for (const { at, button, mark } of flagEventItems) {
+      const hidden = !enabled.flags || at > minute;
+      button.hidden = hidden;
+      mark.hidden = hidden;
+    }
     if (!vessel) return;
     const hasCrpa = vessel.crpaError !== undefined;
     const details = {
@@ -407,6 +429,7 @@ async function start() {
       }
     }
     legend.hidden = !enabled.legend;
+    jammingScale.hidden = !enabled.legend || !enabled.heat;
     unidentifiedKey.hidden = !(enabled.sar && hasObservation) && !(enabled.estimate && contactVisible);
     renderSensors(sensors, sensorList, enabled.flags, reportTime);
     if (enabled.heat) updateJamming(observers.map(({ state }) => state), minute);
@@ -426,7 +449,6 @@ async function start() {
       }
       label.hidden = !enabled[key] || (key === "osnma" && !enabled.ships)
         || (key === "spoofHeat" && !hasSpoofTrail)
-        || (label.id === "heat-coverage" && (!ferryScenario || minute < interference.from))
         || (key === "sar" && !hasObservation) || (key === "estimate" && !estimateVisible)
         || (key === "ais" && !selected) || (key === "flags" && !hasAlerts) || (key === "bearings" && !hasReadings);
     }
@@ -467,7 +489,6 @@ async function start() {
     enabled[key] = input.checked;
     if (key === "heat") setJammingVisible(input.checked);
     render();
-    renderFlagEvents();
   });
   const menu = byId("layers-menu");
   const menuButton = byId("layers-button");

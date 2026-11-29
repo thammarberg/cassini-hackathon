@@ -105,3 +105,71 @@ export function createChart(geography, theme, reduceMotion, regionalBounds) {
   });
   return { map, setBasemap, setJammingVisible };
 }
+
+
+export function createCountryFlags() {
+  const gulfFlags = [
+    ["fi", "Finland", [60.265, 24.91], "0 0 18 11"],
+    ["ee", "Estonia", [59.34, 24.82], "0 0 11 7"],
+  ];
+  const nearbyFlags = [
+    ["se", "Sweden", [59.42, 17.99], "0 0 16 10"],
+    ["lv", "Latvia", [56.97, 24.22], "0 0 10 5"],
+    ["ru", "Russia", [59.88, 30.35], "0 0 9 6"],
+  ];
+  const layer = L.layerGroup();
+  const markers = [];
+  const sizeKey = "baltic-shield.scenario-2.country-flag-size";
+  let flagWidth = 34;
+  try {
+    const saved = Number(localStorage.getItem(sizeKey));
+    if (Number.isInteger(saved) && saved >= 20 && saved <= 64) flagWidth = saved;
+  } catch {
+    // Use the default size when browser storage is unavailable.
+  }
+
+  function flagIcon(html, width) {
+    const iconWidth = width + 2;
+    const iconHeight = Math.ceil(width * 2 / 3) + 2;
+    return L.divIcon({
+      className: "country-flag-marker", html,
+      iconSize: [iconWidth, iconHeight],
+      iconAnchor: [iconWidth / 2, iconHeight / 2],
+    });
+  }
+
+  for (const [code, name, defaultPosition, viewBox] of [...gulfFlags, ...nearbyFlags]) {
+    const key = "baltic-shield.scenario-2.country-flag." + code;
+    let position = defaultPosition;
+    try {
+      const saved = JSON.parse(localStorage.getItem(key));
+      if (Array.isArray(saved) && saved.length === 2 && saved.every(Number.isFinite)) position = saved;
+    } catch {
+      // The default position works when browser storage is unavailable.
+    }
+
+    const html = '<svg viewBox="' + viewBox + '" aria-hidden="true"><use href="#flag-' + code + '"></use></svg>';
+    const marker = L.marker(position, {
+      icon: flagIcon(html, flagWidth), title: name + " flag", draggable: true, keyboard: false, zIndexOffset: 300,
+    }).addTo(layer);
+    markers.push({ marker, html });
+    marker.on("dragend", () => {
+      const { lat, lng } = marker.getLatLng().wrap();
+      try {
+        localStorage.setItem(key, JSON.stringify([lat, lng]));
+      } catch {
+        // Leaflet keeps the new position for the current page.
+      }
+    });
+  }
+  function setSize(width) {
+    for (const { marker, html } of markers) marker.setIcon(flagIcon(html, width));
+    try {
+      localStorage.setItem(sizeKey, String(width));
+    } catch {
+      // The markers keep their new size for the current page.
+    }
+  }
+
+  return { layer, flagWidth, setSize, overviewPositions: gulfFlags.map(([, , position]) => position) };
+}

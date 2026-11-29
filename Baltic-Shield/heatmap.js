@@ -12,6 +12,12 @@ const palette = [
   [27, [207, 39, 58]],
 ];
 
+const gradientStops = palette.map(([cn0, color]) => {
+  const position = 100 * (nominalCn0 - cn0) / (nominalCn0 - redCn0);
+  return `rgb(${color.join(", ")}) ${position.toFixed(2)}%`;
+});
+export const jammingGradient = `linear-gradient(to bottom, ${gradientStops.join(", ")})`;
+
 export function createHeatmap(coastline, coverageKm, layer, peakHistory, region, spoofHistory) {
   const bounds = L.latLngBounds(region?.bounds ?? [[58.8, 20.2], [61.1, 30.5]]);
   const projection = L.CRS.EPSG3857;

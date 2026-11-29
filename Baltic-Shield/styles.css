@@ -80,7 +80,7 @@ h1, h2, h3, p { margin: 0; }
   position: relative; display: grid; grid-template-rows: minmax(0, 1fr) auto;
   width: 100%; height: 100vh; height: 100dvh; isolation: isolate;
 }
-.chart { position: relative; min-height: 0; isolation: isolate; }
+.chart { --jamming-scale-width: 8.75rem; position: relative; min-height: 0; isolation: isolate; }
 #map { position: absolute; inset: 0; background: var(--water); }
 #map { z-index: 0; font-family: inherit; }
 #map:focus-visible { outline: 2px solid var(--accent-edge); outline-offset: -3px; }
@@ -89,7 +89,7 @@ h1, h2, h3, p { margin: 0; }
   position: absolute; top: var(--inset); left: var(--inset); z-index: 3;
   display: flex; align-items: flex-start; gap: .55rem; pointer-events: none;
 }
-.basemaps, .layers-button, .zoom-buttons, .map-buttons > button, .map-legend, .vessels-button, .vessel-panel, .scenario-status, .scenario-select {
+.basemaps, .layers-button, .zoom-buttons, .map-buttons > button, .jamming-scale, .map-legend, .vessels-button, .vessel-panel, .scenario-status, .scenario-select {
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: .28rem;
@@ -112,8 +112,19 @@ h1, h2, h3, p { margin: 0; }
 .layer-menu label { display: flex; align-items: center; gap: .55rem; border-radius: .33rem; min-height: 2.2rem; padding: .25rem .35rem; cursor: pointer; white-space: nowrap; font-size: .875rem; }
 .layer-menu label:hover { background: var(--accent-soft); }
 .layer-menu input { width: 1rem; height: 1rem; margin: 0; accent-color: var(--accent); }
+.flag-size-control {
+  display: grid; grid-template-columns: auto minmax(3.5rem, 1fr) 2.7rem; align-items: center;
+  gap: .45rem; min-height: 2rem; padding: .25rem .35rem;
+}
+.flag-size-control label { min-height: 0; padding: 0; }
+.flag-size-control input { width: 100%; }
+.flag-size-control output { color: var(--quiet); font: 500 .7rem/1 var(--mono); text-align: right; }
 
-.map-buttons { position: absolute; right: var(--inset); bottom: 1.7rem; z-index: 1; display: grid; gap: .45rem; }
+.map-tools {
+  position: absolute; right: var(--inset); bottom: 1.7rem; z-index: 1;
+  display: flex; align-items: flex-end; gap: .55rem; pointer-events: none;
+}
+.map-buttons { display: grid; gap: .45rem; pointer-events: auto; }
 .map-buttons button { display: grid; place-items: center; width: 2.55rem; height: 2.5rem; }
 .zoom-buttons button { border: 0; background: transparent; border-radius: .22rem .22rem 0 0; }
 .zoom-buttons button + button { border-top: 1px solid var(--line); border-radius: 0 0 .22rem .22rem; }
@@ -171,13 +182,33 @@ h1, h2, h3, p { margin: 0; }
   position: absolute; z-index: 1; bottom: 1.7rem; left: var(--inset); display: flex; flex-wrap: wrap;
   gap: .45rem .85rem; padding: .55rem .65rem; font-size: .8125rem; font-weight: 600; max-width: min(46rem, calc(100% - 5rem));
 }
-.map-legend span { display: flex; align-items: center; gap: .42rem; white-space: nowrap; }
+.map-tools:has(.jamming-scale:not([hidden])) ~ .map-legend { max-width: min(46rem, calc(100% - var(--jamming-scale-width) - 5.25rem)); }
+.map-legend span { display: flex; align-items: center; gap: .42rem; }
 .map-legend i { display: inline-block; flex: none; }
-.map-legend small { color: var(--quiet); font: 500 .65rem/1 var(--mono); }
 .water-heatmap { opacity: .52; }
-.key-heat {
-  width: 3.3rem; height: .4rem; border-radius: 1rem;
-  background: linear-gradient(90deg, #34b172, #82ba55 17.6%, #e9d84e 29.4%, #f2d955 52.9%, #f68d40 76.5%, #e84241 88.2%, #cf273a);
+.jamming-scale { display: grid; gap: .32rem; width: var(--jamming-scale-width); padding: .48rem .55rem .55rem; }
+.jamming-scale h2 { color: var(--accent-ink); font-size: .73rem; line-height: 1.15; }
+.jamming-scale p { color: var(--quiet); font: 500 .65rem/1.28 var(--mono); }
+.jamming-scale-body {
+  display: grid; grid-template-columns: clamp(2.35rem, 5vw, 3rem) minmax(0, 1fr); gap: .45rem;
+  min-height: clamp(4.4rem, 12dvh, 6rem);
+}
+.jamming-scale-swatch {
+  background: var(--jamming-gradient);
+  --dab-size: ellipse 49% 20%;
+  --dab-fade: #000 35%, #000a 61%, transparent 100%;
+  mask-image:
+    radial-gradient(var(--dab-size) at 50% 20%, var(--dab-fade)),
+    radial-gradient(var(--dab-size) at 50% 30%, var(--dab-fade)),
+    radial-gradient(var(--dab-size) at 50% 40%, var(--dab-fade)),
+    radial-gradient(var(--dab-size) at 50% 50%, var(--dab-fade)),
+    radial-gradient(var(--dab-size) at 50% 60%, var(--dab-fade)),
+    radial-gradient(var(--dab-size) at 50% 70%, var(--dab-fade)),
+    radial-gradient(var(--dab-size) at 50% 80%, var(--dab-fade));
+}
+.jamming-scale-labels {
+  display: flex; flex-direction: column; justify-content: space-between; gap: .35rem;
+  padding-block: .35rem .5rem; color: var(--ink); font: 500 .65rem/1.2 var(--mono);
 }
 .key-spoof-heat { width: 1.25rem; height: .45rem; border-radius: 1rem; background: #a44cec; }
 .key-sensor { width: .96rem; height: .96rem; flex: none; color: var(--station); }
@@ -221,6 +252,12 @@ h1, h2, h3, p { margin: 0; }
 .place-label--city span::before { content: ""; display: inline-block; vertical-align: .12em; width: .3rem; height: .3rem; margin-right: .32rem; border-radius: 50%; background: #a7bbd1; }
 .place-label--country, .place-label--water { color: #a2b2c6; font-size: .75rem; font-weight: 700; text-transform: uppercase; letter-spacing: .16em; }
 .place-label--water { color: #a5b8bb; font-style: italic; }
+.country-flag-marker { display: grid; place-items: center; cursor: grab; }
+.country-flag-marker:active { cursor: grabbing; }
+.country-flag-marker svg {
+  display: block; width: calc(100% - 2px); height: auto; pointer-events: none; shape-rendering: crispEdges;
+  outline: 1px solid #0c1422; box-shadow: 2px 2px 0 #0c1422;
+}
 .ship-marker { display: grid; place-items: center; color: var(--ship-color, var(--unreported)); background: transparent; }
 .ship-marker svg {
   width: 24px; height: 24px;
@@ -413,6 +450,7 @@ h1, h2, h3, p { margin: 0; }
 
 @media (max-width: 36rem) {
   :root { --inset: .65rem; --replay-height: 3.55rem; }
+  .chart { --jamming-scale-width: 8.1rem; }
   .map-toolbar { right: var(--inset); display: grid; grid-template-columns: minmax(0, 1fr); gap: .42rem; }
   .basemaps button { flex: 1; min-height: 2.3rem; padding-inline: .38rem; }
   .layer-control { justify-self: start; }
